@@ -1,0 +1,73 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id              String   @id @default(uuid())
+  email           String   @unique
+  name            String?
+  avatar          String?
+  googleId        String?
+  slackWebhookUrl String?
+  slackChannel    String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  emails          Email[]
+}
+
+model Sender {
+  id        String   @id @default(uuid())
+  email     String   @unique
+  name      String
+  host      String?
+  port      Int?
+  user      String?
+  pass      String?
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  emails    Email[]
+}
+
+model Email {
+  id                 String    @id @default(uuid())
+  userId             String?
+  user               User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+  senderId           String?
+  sender             Sender?   @relation(fields: [senderId], references: [id], onDelete: SetNull)
+  senderEmail        String
+  recipient          String
+  subject            String
+  body               String
+  status             String    @default("SCHEDULED") // SCHEDULED, PROCESSING, SENT, FAILED
+  scheduledAt        DateTime
+  sentAt             DateTime?
+  delayMs            Int       @default(0)
+  hourlyLimit        Int       @default(0)
+  jobId              String?   @unique
+  attempts           Int       @default(0)
+  errorMessage       String?
+  etherealPreviewUrl String?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  @@index([status])
+  @@index([scheduledAt])
+  @@index([senderEmail])
+}
+
+model RateLimitLog {
+  id            String   @id @default(uuid())
+  senderEmail   String
+  hourWindow    String
+  count         Int      @default(1)
+  limit         Int
+  notifiedSlack Boolean  @default(false)
+  createdAt     DateTime @default(now())
+
+  @@index([senderEmail, hourWindow])
+}
