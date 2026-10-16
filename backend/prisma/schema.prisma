@@ -8,16 +8,21 @@ datasource db {
 }
 
 model User {
-  id              String   @id @default(uuid())
-  email           String   @unique
-  name            String?
-  avatar          String?
-  googleId        String?
-  slackWebhookUrl String?
-  slackChannel    String?
-  createdAt       DateTime @default(now())
-  updatedAt       DateTime @updatedAt
-  emails          Email[]
+  id                      String    @id @default(uuid())
+  email                   String    @unique
+  password                String?   // Hashed password for email/password login
+  name                    String?
+  avatar                  String?
+  googleId                String?
+  // Real Slack OAuth v2 tokens & parameters
+  slackAccessToken        String?
+  slackBotUserId          String?
+  slackTeamId             String?
+  slackIncomingWebhookUrl String?
+  slackChannel            String?
+  createdAt               DateTime  @default(now())
+  updatedAt               DateTime  @updatedAt
+  emails                  Email[]
 }
 
 model Sender {

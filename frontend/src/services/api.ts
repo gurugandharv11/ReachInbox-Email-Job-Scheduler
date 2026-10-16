@@ -20,8 +20,13 @@ apiClient.interceptors.request.use((config) => {
 
 export const api = {
   // Auth
-  async loginWithGoogle(payload: { email: string; name?: string; avatar?: string; googleId?: string }) {
-    const res = await apiClient.post('/api/auth/google', payload);
+  async loginWithGoogle(credential: string) {
+    const res = await apiClient.post('/api/auth/google', { credential });
+    return res.data;
+  },
+
+  async loginWithEmail(email: string, password: string) {
+    const res = await apiClient.post('/api/auth/login', { email, password });
     return res.data;
   },
 
@@ -105,9 +110,18 @@ export const api = {
   },
 
   // Slack
-  async connectSlack(webhookUrl: string, channel?: string) {
-    const res = await apiClient.post('/api/slack/connect', { webhookUrl, channel });
+  async startSlackOAuth(): Promise<{ url: string }> {
+    const res = await apiClient.get('/api/slack/oauth/start');
     return res.data;
+  },
+
+  async connectSlackWebhook(webhookUrl: string, channel?: string) {
+    const res = await apiClient.post('/api/slack/connect-webhook', { webhookUrl, channel });
+    return res.data;
+  },
+
+  async connectSlack(webhookUrl: string, channel?: string) {
+    return this.connectSlackWebhook(webhookUrl, channel);
   },
 
   async disconnectSlack() {

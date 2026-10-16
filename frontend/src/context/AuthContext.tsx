@@ -8,6 +8,7 @@ interface AuthContextType {
   isAuthenticated: boolean;
   isLoading: boolean;
   loginWithGoogle: (credentialResponse: any) => Promise<void>;
+  loginWithEmail: (email: string, pass: string) => Promise<void>;
   loginWithDemo: () => Promise<void>;
   logout: () => void;
   refreshUser: () => Promise<void>;
@@ -74,26 +75,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async (credentialResponse: any) => {
     setIsLoading(true);
     try {
-      let email = '';
-      let name = '';
-      let avatar = '';
-      let googleId = '';
-
-      if (credentialResponse.credential) {
-        const decoded = parseJwt(credentialResponse.credential);
-        if (decoded) {
-          email = decoded.email;
-          name = decoded.name;
-          avatar = decoded.picture;
-          googleId = decoded.sub;
-        }
+      const credential = credentialResponse.credential || credentialResponse;
+      if (!credential) {
+        throw new Error('Failed to acquire Google token credential');
       }
 
-      if (!email) {
-        throw new Error('Failed to parse Google profile credentials');
-      }
+      const res = await api.loginWithGoogle(credential);
+      setToken(res.token);
+      setUser(res.user);
+      localStorage.setItem('reachinbox_token', res.token);
+      localStorage.setItem('reachinbox_user', JSON.stringify(res.user));
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
-      const res = await api.loginWithGoogle({ email, name, avatar, googleId });
+  const loginWithEmail = async (email: string, pass: string) => {
+    setIsLoading(true);
+    try {
+      const res = await api.loginWithEmail(email, pass);
       setToken(res.token);
       setUser(res.user);
       localStorage.setItem('reachinbox_token', res.token);
@@ -131,6 +131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthenticated: Boolean(token && user),
         isLoading,
         loginWithGoogle,
+        loginWithEmail,
         loginWithDemo,
         logout,
         refreshUser,

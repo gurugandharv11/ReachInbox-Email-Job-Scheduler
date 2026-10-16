@@ -120,7 +120,7 @@ export async function searchEmailsHandler(req: Request, res: Response) {
     const pageSize = req.query.pageSize ? parseInt(req.query.pageSize as string, 10) : 50;
 
     const results = await searchEmails({
-      query,
+      query: query || '',
       status,
       userId: req.user?.id,
       page,
@@ -129,7 +129,10 @@ export async function searchEmailsHandler(req: Request, res: Response) {
 
     return res.json(results);
   } catch (error: any) {
-    return res.status(500).json({ error: error.message });
+    return res.status(503).json({
+      error: error.message || 'Elasticsearch search service is unavailable',
+      service: 'elasticsearch',
+    });
   }
 }
 

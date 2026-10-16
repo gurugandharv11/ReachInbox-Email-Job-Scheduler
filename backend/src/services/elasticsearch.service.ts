@@ -1,11 +1,14 @@
-import { esClient, isElasticsearchAvailable, checkElasticsearchHealth } from '../config/elasticsearch';
-import prisma from '../db/prisma';
+import { esClient, checkElasticsearchHealth } from '../config/elasticsearch';
+import { env } from '../config/env';
 
-const EMAIL_INDEX = 'reachinbox_emails';
+export const EMAIL_INDEX = 'reachinbox_emails';
 
 export async function initElasticsearch(): Promise<void> {
   const isHealthy = await checkElasticsearchHealth();
-  if (!isHealthy) return;
+  if (!isHealthy) {
+    console.warn(`[Elasticsearch] Cluster unreachable at ${env.elasticsearchNode}. Elasticsearch indexing disabled until service starts.`);
+    return;
+  }
 
   try {
     const exists = await esClient.indices.exists({ index: EMAIL_INDEX });
@@ -28,7 +31,9 @@ export async function initElasticsearch(): Promise<void> {
           },
         },
       });
-      console.log(`[Elasticsearch] Index "${EMAIL_INDEX}" created successfully.`);
+      console.log(`[Elasticsearch] ✅ Index "${EMAIL_INDEX}" created successfully on cluster.`);
+    } else {
+      console.log(`[Elasticsearch] ✅ Index "${EMAIL_INDEX}" verified on cluster.`);
     }
   } catch (err: any) {
     console.error(`[Elasticsearch] Failed to initialize index: ${err.message}`);
@@ -48,29 +53,29 @@ export async function indexEmail(email: {
   createdAt: Date;
   etherealPreviewUrl?: string | null;
 }): Promise<void> {
-  if (!isElasticsearchAvailable) return;
-
-  try {
-    await esClient.index({
-      index: EMAIL_INDEX,
-      id: email.id,
-      document: {
-        id: email.id,
-        userId: email.userId,
-        senderEmail: email.senderEmail,
-        recipient: email.recipient,
-        subject: email.subject,
-        body: email.body,
-        status: email.status,
-        scheduledAt: email.scheduledAt.toISOString(),
-        sentAt: email.sentAt ? email.sentAt.toISOString() : null,
-        createdAt: email.createdAt.toISOString(),
-        etherealPreviewUrl: email.etherealPreviewUrl || null,
-      },
-    });
-  } catch (err: any) {
-    console.warn(`[Elasticsearch] Failed to index email ${email.id}: ${err.message}`);
+  const isHealthy = await checkElasticsearchHealth();
+  if (!isHealthy) {
+    throw new Error(`Elasticsearch cluster offline at ${env.elasticsearchNode}. Cannot index document ${email.id}.`);
   }
+
+  await esClient.index({
+    index: EMAIL_INDEX,
+    id: email.id,
+    document: {
+      id: email.id,
+      userId: email.userId,
+      senderEmail: email.senderEmail,
+      recipient: email.recipient,
+      subject: email.subject,
+      body: email.body,
+      status: email.status,
+      scheduledAt: email.scheduledAt.toISOString(),
+      sentAt: email.sentAt ? email.sentAt.toISOString() : null,
+      createdAt: email.createdAt.toISOString(),
+      etherealPreviewUrl: email.etherealPreviewUrl || null,
+    },
+    refresh: 'wait_for',
+  });
 }
 
 export async function updateEmailStatusInES(
@@ -80,7 +85,8 @@ export async function updateEmailStatusInES(
   previewUrl?: string | null,
   errorMessage?: string | null
 ): Promise<void> {
-  if (!isElasticsearchAvailable) return;
+  const isHealthy = await checkElasticsearchHealth();
+  if (!isHealthy) return;
 
   try {
     await esClient.update({
@@ -92,105 +98,73 @@ export async function updateEmailStatusInES(
         etherealPreviewUrl: previewUrl || null,
         errorMessage: errorMessage || null,
       },
+      refresh: 'wait_for',
     });
   } catch (err: any) {
-    console.warn(`[Elasticsearch] Failed to update email ${id} status: ${err.message}`);
+    console.warn(`[Elasticsearch] Failed to update document ${id} status: ${err.message}`);
   }
 }
 
 export interface SearchEmailsParams {
-  query?: string;
-  status?: string; // 'SCHEDULED' | 'SENT'
+  query: string;
+  status?: string;
   userId?: string;
   page?: number;
   pageSize?: number;
 }
 
 export async function searchEmails(params: SearchEmailsParams) {
+  const isHealthy = await checkElasticsearchHealth();
+  if (!isHealthy) {
+    throw new Error(
+      `Elasticsearch service is unavailable at ${env.elasticsearchNode}. Search indexing and full-text queries require an active Elasticsearch cluster.`
+    );
+  }
+
   const { query, status, userId, page = 1, pageSize = 20 } = params;
   const from = (page - 1) * pageSize;
 
-  // Try Elasticsearch first if available
-  if (isElasticsearchAvailable && query && query.trim()) {
-    try {
-      const mustClauses: any[] = [];
-      const filterClauses: any[] = [];
-
-      mustClauses.push({
-        multi_match: {
-          query: query.trim(),
-          fields: ['subject^3', 'recipient^2', 'body', 'senderEmail'],
-          fuzziness: 'AUTO',
-        },
-      });
-
-      if (status) {
-        filterClauses.push({ term: { status } });
-      }
-
-      if (userId) {
-        filterClauses.push({ term: { userId } });
-      }
-
-      const response = await esClient.search({
-        index: EMAIL_INDEX,
-        from,
-        size: pageSize,
-        query: {
-          bool: {
-            must: mustClauses,
-            filter: filterClauses,
-          },
-        },
-        sort: [{ scheduledAt: { order: 'desc' } }],
-      });
-
-      const total = typeof response.hits.total === 'number' ? response.hits.total : response.hits.total?.value || 0;
-      const emails = response.hits.hits.map((hit) => hit._source);
-
-      return {
-        source: 'elasticsearch',
-        total,
-        page,
-        pageSize,
-        emails,
-      };
-    } catch (esErr: any) {
-      console.warn(`[Elasticsearch] Search query failed, falling back to DB: ${esErr.message}`);
-    }
-  }
-
-  // Fallback to Prisma DB Query
-  const where: any = {};
-  if (status) {
-    where.status = status;
-  }
-  if (userId) {
-    where.userId = userId;
-  }
+  const mustClauses: any[] = [];
+  const filterClauses: any[] = [];
 
   if (query && query.trim()) {
-    const q = query.trim();
-    where.OR = [
-      { subject: { contains: q } },
-      { recipient: { contains: q } },
-      { body: { contains: q } },
-      { senderEmail: { contains: q } },
-    ];
+    mustClauses.push({
+      multi_match: {
+        query: query.trim(),
+        fields: ['subject^3', 'recipient^2', 'body', 'senderEmail'],
+        fuzziness: 'AUTO',
+      },
+    });
+  } else {
+    mustClauses.push({ match_all: {} });
   }
 
-  const [total, emails] = await Promise.all([
-    prisma.email.count({ where }),
-    prisma.email.findMany({
-      where,
-      orderBy: { scheduledAt: 'desc' },
-      skip: from,
-      take: pageSize,
-    }),
-  ]);
+  if (status) {
+    filterClauses.push({ term: { status } });
+  }
+
+  if (userId) {
+    filterClauses.push({ term: { userId } });
+  }
+
+  const response = await esClient.search({
+    index: EMAIL_INDEX,
+    from,
+    size: pageSize,
+    query: {
+      bool: {
+        must: mustClauses,
+        filter: filterClauses,
+      },
+    },
+    sort: [{ scheduledAt: { order: 'desc' } }],
+  });
+
+  const total = typeof response.hits.total === 'number' ? response.hits.total : response.hits.total?.value || 0;
+  const emails = response.hits.hits.map((hit) => hit._source);
 
   return {
-    source: 'database',
+    source: 'elasticsearch',
     total,
     page,
     pageSize,

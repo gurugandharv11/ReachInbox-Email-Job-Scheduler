@@ -1,3 +1,4 @@
+import { WebClient } from '@slack/web-api';
 import axios from 'axios';
 import { env } from '../config/env';
 import prisma from '../db/prisma';
@@ -11,29 +12,30 @@ export interface RateLimitAlertData {
 }
 
 export async function sendSlackRateLimitAlert(data: RateLimitAlertData, userId?: string): Promise<boolean> {
-  let webhookUrl = env.slackDefaultWebhook;
-
-  // Check if user has connected a Slack webhook
+  let user = null;
   if (userId) {
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-    if (user?.slackWebhookUrl) {
-      webhookUrl = user.slackWebhookUrl;
-    }
+    user = await prisma.user.findUnique({ where: { id: userId } });
   }
 
-  // If no user-specific webhook, check if any user has connected Slack
-  if (!webhookUrl) {
-    const userWithSlack = await prisma.user.findFirst({
-      where: { slackWebhookUrl: { not: null } },
+  // If no user-specific Slack, find any tenant user who connected Slack
+  if (!user || (!user.slackAccessToken && !user.slackIncomingWebhookUrl)) {
+    user = await prisma.user.findFirst({
+      where: {
+        OR: [
+          { slackAccessToken: { not: null } },
+          { slackIncomingWebhookUrl: { not: null } },
+        ],
+      },
     });
-    if (userWithSlack?.slackWebhookUrl) {
-      webhookUrl = userWithSlack.slackWebhookUrl;
-    }
   }
 
-  // If still no Slack connected, gracefully do nothing (requirement: no crash)
-  if (!webhookUrl) {
-    console.log(`[Slack] Rate limit reached for ${data.senderEmail}, but no Slack webhook is connected. Skipping notification.`);
+  const token = user?.slackAccessToken;
+  const webhookUrl = user?.slackIncomingWebhookUrl || env.slackDefaultWebhook;
+  const channel = user?.slackChannel || 'general';
+
+  // If user hasn't connected Slack, gracefully skip without crashing
+  if (!token && !webhookUrl) {
+    console.log(`[Slack] Rate limit reached for ${data.senderEmail}, but no Slack token/webhook connected. Skipping alert.`);
     return false;
   }
 
@@ -42,105 +44,128 @@ export async function sendSlackRateLimitAlert(data: RateLimitAlertData, userId?:
     minute: '2-digit',
   });
 
-  const messagePayload = {
-    text: `⚠️ Rate limit exceeded for sender ${data.senderEmail}!`,
-    blocks: [
-      {
-        type: 'header',
-        text: {
-          type: 'plain_text',
-          text: '🚨 ReachInbox Rate Limit Exceeded',
-          emoji: true,
+  const blocks = [
+    {
+      type: 'header',
+      text: {
+        type: 'plain_text',
+        text: '🚨 ReachInbox Hourly Rate Limit Reached',
+        emoji: true,
+      },
+    },
+    {
+      type: 'section',
+      fields: [
+        {
+          type: 'mrkdwn',
+          text: `*Sender:*\n\`${data.senderEmail}\``,
         },
-      },
-      {
-        type: 'section',
-        fields: [
-          {
-            type: 'mrkdwn',
-            text: `*Sender:*\n\`${data.senderEmail}\``,
-          },
-          {
-            type: 'mrkdwn',
-            text: `*Hourly Limit:*\n${data.hourlyLimit} emails/hour`,
-          },
-          {
-            type: 'mrkdwn',
-            text: `*Attempted In Window:*\n${data.currentCount} emails`,
-          },
-          {
-            type: 'mrkdwn',
-            text: `*Rescheduled To:*\n~${nextWindowDate}`,
-          },
-        ],
-      },
-      {
-        type: 'context',
-        elements: [
-          {
-            type: 'mrkdwn',
-            text: 'ℹ️ Jobs have been delayed into the next hour window without dropping any leads.',
-          },
-        ],
-      },
-    ],
-  };
+        {
+          type: 'mrkdwn',
+          text: `*Hourly Limit:*\n${data.hourlyLimit} emails/hr`,
+        },
+        {
+          type: 'mrkdwn',
+          text: `*Window Volume:*\n${data.currentCount} emails`,
+        },
+        {
+          type: 'mrkdwn',
+          text: `*Rescheduled To:*\n~${nextWindowDate}`,
+        },
+      ],
+    },
+    {
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: 'ℹ️ Jobs are automatically delayed into the next hour window without dropping any leads.',
+        },
+      ],
+    },
+  ];
 
   try {
-    const response = await axios.post(webhookUrl, messagePayload, {
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 5000,
-    });
-    console.log(`[Slack] Live rate limit alert delivered successfully. Response: ${response.status}`);
-    return true;
+    // Priority 1: Real Slack OAuth Bot Token
+    if (token) {
+      const client = new WebClient(token);
+      await client.chat.postMessage({
+        channel,
+        text: `⚠️ Rate limit exceeded for ${data.senderEmail}!`,
+        blocks,
+      });
+      console.log(`[Slack] ✅ Live rate limit alert posted via Slack Bot Token to channel ${channel}`);
+      return true;
+    }
+
+    // Priority 2: Real Slack Authorized Webhook
+    if (webhookUrl) {
+      await axios.post(
+        webhookUrl,
+        {
+          text: `⚠️ Rate limit exceeded for ${data.senderEmail}!`,
+          blocks,
+        },
+        { headers: { 'Content-Type': 'application/json' }, timeout: 5000 }
+      );
+      console.log(`[Slack] ✅ Live rate limit alert delivered via Slack Webhook.`);
+      return true;
+    }
+
+    return false;
   } catch (error: any) {
-    console.error(`[Slack] Failed to deliver alert to webhook: ${error.message}`);
+    console.error(`[Slack] Failed to dispatch rate-limit alert: ${error.message}`);
     return false;
   }
 }
 
-export async function sendSlackTestNotification(webhookUrl: string): Promise<{ success: boolean; message: string }> {
-  if (!webhookUrl) {
-    return { success: false, message: 'Webhook URL is required' };
-  }
-
-  const messagePayload = {
-    text: '🚀 ReachInbox Slack Integration Connected!',
-    blocks: [
-      {
-        type: 'header',
-        text: {
-          type: 'plain_text',
-          text: '🚀 ReachInbox Notification Test',
-          emoji: true,
-        },
+export async function sendSlackTestMessage(target: { token?: string; webhookUrl?: string; channel?: string }) {
+  const blocks = [
+    {
+      type: 'header',
+      text: {
+        type: 'plain_text',
+        text: '🚀 ReachInbox Slack Integration Connected',
+        emoji: true,
       },
-      {
-        type: 'section',
-        text: {
+    },
+    {
+      type: 'section',
+      text: {
+        type: 'mrkdwn',
+        text: 'Your Slack notifications are live! You will receive instant notifications whenever a sender reaches their hourly dispatch limit.',
+      },
+    },
+    {
+      type: 'context',
+      elements: [
+        {
           type: 'mrkdwn',
-          text: 'Your Slack notifications are successfully connected! You will receive live alerts whenever an email sender hits their configured hourly limit.',
+          text: `*Delivered At:* ${new Date().toISOString()}`,
         },
-      },
-      {
-        type: 'context',
-        elements: [
-          {
-            type: 'mrkdwn',
-            text: `*Timestamp:* ${new Date().toISOString()}`,
-          },
-        ],
-      },
-    ],
-  };
+      ],
+    },
+  ];
 
-  try {
-    await axios.post(webhookUrl, messagePayload, {
-      headers: { 'Content-Type': 'application/json' },
-      timeout: 5000,
+  if (target.token) {
+    const client = new WebClient(target.token);
+    return client.chat.postMessage({
+      channel: target.channel || 'general',
+      text: '🚀 ReachInbox Slack Integration Live Test',
+      blocks,
     });
-    return { success: true, message: 'Test notification sent successfully!' };
-  } catch (error: any) {
-    return { success: false, message: `Failed to send to Slack: ${error.response?.data || error.message}` };
   }
+
+  if (target.webhookUrl) {
+    return axios.post(
+      target.webhookUrl,
+      {
+        text: '🚀 ReachInbox Slack Integration Live Test',
+        blocks,
+      },
+      { headers: { 'Content-Type': 'application/json' }, timeout: 5000 }
+    );
+  }
+
+  throw new Error('No Slack OAuth token or webhook URL available for testing');
 }

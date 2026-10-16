@@ -1,19 +1,24 @@
 import { Router } from 'express';
 import {
-  connectSlack,
+  startSlackOAuth,
+  handleSlackOAuthCallback,
+  connectSlackWebhook,
   disconnectSlack,
-  testSlack,
+  testSlackNotification,
   getSlackStatus,
-} from '../controllers/slack.controller';
+} from '../controllers/slackOAuth.controller';
 import { authMiddleware } from '../middlewares/auth.middleware';
 
 const router = Router();
 
-router.use(authMiddleware);
+// Public OAuth callback from Slack servers
+router.get('/oauth/callback', handleSlackOAuthCallback);
 
-router.post('/connect', connectSlack);
-router.post('/disconnect', disconnectSlack);
-router.post('/test', testSlack);
-router.get('/status', getSlackStatus);
+// Protected endpoints
+router.get('/oauth/start', authMiddleware, startSlackOAuth);
+router.post('/connect-webhook', authMiddleware, connectSlackWebhook);
+router.post('/disconnect', authMiddleware, disconnectSlack);
+router.post('/test', authMiddleware, testSlackNotification);
+router.get('/status', authMiddleware, getSlackStatus);
 
 export default router;
